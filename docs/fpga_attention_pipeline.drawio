@@ -1,0 +1,239 @@
+<mxfile host="app.diagrams.net" version="21.0.0">
+  <diagram id="fpga-attn-pipeline" name="FPGA Attention Pipeline">
+    <mxGraphModel dx="1422" dy="762" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1654" pageHeight="1169" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+
+        <!-- ═══════════════════════════════════════════════════
+             HOST CPU
+        ═══════════════════════════════════════════════════ -->
+        <mxCell id="2"
+          value="&lt;b&gt;Host CPU  (XRT runtime)&lt;/b&gt;&lt;br&gt;Orchestrates tiling loop · DMA via PCIe · Accumulates partial attn_out across K-chunks"
+          style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=12;"
+          vertex="1" parent="1">
+          <mxGeometry x="430" y="20" width="560" height="60" as="geometry" />
+        </mxCell>
+
+        <!-- ═══════════════════════════════════════════════════
+             FPGA BACKGROUND
+        ═══════════════════════════════════════════════════ -->
+        <mxCell id="3"
+          value="&lt;b&gt;Xilinx Alveo U55C&lt;/b&gt;  ·  xcu55c-fsvh2892-2L-e  ·  HBM 16 GB  ·  PCIe Gen3 x16"
+          style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f9f9f9;strokeColor=#444444;fontColor=#333333;fontSize=12;fontStyle=1;verticalAlign=top;strokeWidth=2;"
+          vertex="1" parent="1">
+          <mxGeometry x="60" y="130" width="1340" height="730" as="geometry" />
+        </mxCell>
+
+        <!-- ═══════════════════════════════════════════════════
+             HBM INPUT BUFFERS  (left column)
+        ═══════════════════════════════════════════════════ -->
+        <mxCell id="10"
+          value="&lt;b&gt;Q_rot_int8&lt;/b&gt;&lt;br&gt;[8 × 64]&lt;br&gt;HBM[0]"
+          style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;fontSize=10;"
+          vertex="1" parent="1">
+          <mxGeometry x="110" y="230" width="120" height="55" as="geometry" />
+        </mxCell>
+
+        <mxCell id="11"
+          value="&lt;b&gt;K_rot_int8&lt;/b&gt;&lt;br&gt;[64 × 64]&lt;br&gt;HBM[1]"
+          style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;fontSize=10;"
+          vertex="1" parent="1">
+          <mxGeometry x="110" y="300" width="120" height="55" as="geometry" />
+        </mxCell>
+
+        <mxCell id="12"
+          value="&lt;b&gt;V_fp32&lt;/b&gt;&lt;br&gt;[64 × 64]&lt;br&gt;HBM[6]"
+          style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;fontSize=10;"
+          vertex="1" parent="1">
+          <mxGeometry x="110" y="660" width="120" height="55" as="geometry" />
+        </mxCell>
+
+        <!-- ═══════════════════════════════════════════════════
+             KERNEL 1 — attention_score
+        ═══════════════════════════════════════════════════ -->
+        <mxCell id="20"
+          value="&lt;b&gt;attention_score_u55c_kernel&lt;/b&gt;&lt;br&gt;INT8 × INT8 GEMM  |  unroll ×16  |  64-bit packed I/O  |  double-buffered K-tile DMA&lt;br&gt;~342 MHz  ·  32 DSP  ·  ~1 312 cycles/tile"
+          style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=11;"
+          vertex="1" parent="1">
+          <mxGeometry x="330" y="220" width="580" height="75" as="geometry" />
+        </mxCell>
+
+        <!-- ═══════════════════════════════════════════════════
+             KERNEL 2 — mask_scale
+        ═══════════════════════════════════════════════════ -->
+        <mxCell id="21"
+          value="&lt;b&gt;mask_scale_u55c_kernel&lt;/b&gt;&lt;br&gt;Causal mask + dequant scale in one pass  |  merged to save one HBM round-trip vs. separate kernels&lt;br&gt;~331 MHz  ·  3 DSP"
+          style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=11;"
+          vertex="1" parent="1">
+          <mxGeometry x="330" y="370" width="580" height="75" as="geometry" />
+        </mxCell>
+
+        <!-- ═══════════════════════════════════════════════════
+             HOST ASSEMBLY NOTE
+        ═══════════════════════════════════════════════════ -->
+        <mxCell id="22"
+          value="Host assembles full S-wide logit row from tile outputs → writes to HBM[4]"
+          style="text;html=1;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;whiteSpace=wrap;fontSize=10;fontStyle=2;fontColor=#666666;"
+          vertex="1" parent="1">
+          <mxGeometry x="330" y="460" width="580" height="25" as="geometry" />
+        </mxCell>
+
+        <!-- ═══════════════════════════════════════════════════
+             KERNEL 3 — softmax_full_row
+        ═══════════════════════════════════════════════════ -->
+        <mxCell id="23"
+          value="&lt;b&gt;softmax_full_row_u55c_kernel&lt;/b&gt;&lt;br&gt;Row-wise softmax across all S keys  |  numerically stable (subtract row max)  |  S ≤ 512&lt;br&gt;~316 MHz  ·  9 DSP"
+          style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=11;"
+          vertex="1" parent="1">
+          <mxGeometry x="330" y="500" width="580" height="75" as="geometry" />
+        </mxCell>
+
+        <!-- ═══════════════════════════════════════════════════
+             KERNEL 4 — v_weighted_sum
+        ═══════════════════════════════════════════════════ -->
+        <mxCell id="24"
+          value="&lt;b&gt;v_weighted_sum_u55c_kernel&lt;/b&gt;&lt;br&gt;softmax_weights @ V  |  unroll ×16  |  cyclic array partitioning  |  float32 throughout&lt;br&gt;Host accumulates partial [8×64] outputs across K-chunks → final attn_out"
+          style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=11;"
+          vertex="1" parent="1">
+          <mxGeometry x="330" y="650" width="580" height="75" as="geometry" />
+        </mxCell>
+
+        <!-- ═══════════════════════════════════════════════════
+             OUTPUT BUFFER  (right of K4)
+        ═══════════════════════════════════════════════════ -->
+        <mxCell id="25"
+          value="&lt;b&gt;attn_out_fp32&lt;/b&gt;&lt;br&gt;[S × 64]&lt;br&gt;HBM[7]"
+          style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=10;"
+          vertex="1" parent="1">
+          <mxGeometry x="980" y="660" width="120" height="55" as="geometry" />
+        </mxCell>
+
+        <!-- ═══════════════════════════════════════════════════
+             TILE SHAPE INFO BOX
+        ═══════════════════════════════════════════════════ -->
+        <mxCell id="30"
+          value="&lt;b&gt;Tile shape&lt;/b&gt;&lt;br&gt;Q tile:  8 × 64  INT8&lt;br&gt;K tile:  64 × 64  INT8&lt;br&gt;V tile:  64 × 64  FP32&lt;br&gt;Score:  8 × 64  INT32 → FP32&lt;br&gt;Softmax:  8 × S  FP32&lt;br&gt;attn_out:  8 × 64  FP32&lt;br&gt;&lt;br&gt;Tiles/head = ⌈S/8⌉ × ⌈S/64⌉&lt;br&gt;Verified: S ∈ {8, 64, 128, 256, 512}"
+          style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f5f5f5;strokeColor=#999999;fontSize=10;align=left;"
+          vertex="1" parent="1">
+          <mxGeometry x="980" y="200" width="200" height="210" as="geometry" />
+        </mxCell>
+
+        <!-- ═══════════════════════════════════════════════════
+             TIMING BOX
+        ═══════════════════════════════════════════════════ -->
+        <mxCell id="31"
+          value="&lt;b&gt;Real U55C timings&lt;/b&gt; (total chain)&lt;br&gt;S=8:      0.87 ms&lt;br&gt;S=64:    2.33 ms&lt;br&gt;S=128:   7.23 ms&lt;br&gt;S=256:  21.27 ms&lt;br&gt;S=512:  84.19 ms&lt;br&gt;&lt;br&gt;All verified:&lt;br&gt;Attention output PASSED&lt;br&gt;XRT chain PASSED"
+          style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f5f5f5;strokeColor=#999999;fontSize=10;align=left;"
+          vertex="1" parent="1">
+          <mxGeometry x="980" y="430" width="200" height="200" as="geometry" />
+        </mxCell>
+
+        <!-- ═══════════════════════════════════════════════════
+             HBM BANK LEGEND
+        ═══════════════════════════════════════════════════ -->
+        <mxCell id="32"
+          value="&lt;b&gt;HBM bank map&lt;/b&gt;&lt;br&gt;[0] Q_rot_int8&lt;br&gt;[1] K_rot_int8&lt;br&gt;[2] score_raw_int32&lt;br&gt;[3] score_scaled_fp32&lt;br&gt;[4] full-row logits&lt;br&gt;[5] softmax_weights&lt;br&gt;[6] V_fp32&lt;br&gt;[7] attn_out_fp32"
+          style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;fontSize=10;align=left;"
+          vertex="1" parent="1">
+          <mxGeometry x="110" y="450" width="160" height="165" as="geometry" />
+        </mxCell>
+
+        <!-- ═══════════════════════════════════════════════════
+             ARROWS — HOST → INPUTS (PCIe DMA)
+        ═══════════════════════════════════════════════════ -->
+        <mxCell id="40"
+          value="PCIe DMA"
+          style="edgeStyle=orthogonalEdgeStyle;html=1;fontSize=9;exitX=0;exitY=0.5;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;"
+          edge="1" source="2" target="10" parent="1">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <mxCell id="41"
+          value=""
+          style="edgeStyle=orthogonalEdgeStyle;html=1;exitX=0;exitY=0.5;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;"
+          edge="1" source="2" target="11" parent="1">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <mxCell id="42"
+          value="PCIe DMA"
+          style="edgeStyle=orthogonalEdgeStyle;html=1;fontSize=9;exitX=0;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;"
+          edge="1" source="2" target="12" parent="1">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <!-- ═══════════════════════════════════════════════════
+             ARROWS — INPUTS → KERNEL 1
+        ═══════════════════════════════════════════════════ -->
+        <mxCell id="43"
+          value=""
+          style="edgeStyle=orthogonalEdgeStyle;html=1;"
+          edge="1" source="10" target="20" parent="1">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <mxCell id="44"
+          value=""
+          style="edgeStyle=orthogonalEdgeStyle;html=1;"
+          edge="1" source="11" target="20" parent="1">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <!-- ═══════════════════════════════════════════════════
+             ARROWS — PIPELINE  K1 → K2 → K3 → K4
+        ═══════════════════════════════════════════════════ -->
+        <mxCell id="45"
+          value="score_raw_int32  [8×64]  HBM[2]"
+          style="edgeStyle=orthogonalEdgeStyle;html=1;fontSize=10;fontStyle=1;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;"
+          edge="1" source="20" target="21" parent="1">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <mxCell id="46"
+          value="score_scaled_fp32  [8×S]  HBM[3] → host → HBM[4]"
+          style="edgeStyle=orthogonalEdgeStyle;html=1;fontSize=10;fontStyle=1;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;"
+          edge="1" source="21" target="23" parent="1">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <mxCell id="47"
+          value="softmax_fp32  [8×S]  HBM[5]"
+          style="edgeStyle=orthogonalEdgeStyle;html=1;fontSize=10;fontStyle=1;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;"
+          edge="1" source="23" target="24" parent="1">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <!-- V → K4 -->
+        <mxCell id="48"
+          value=""
+          style="edgeStyle=orthogonalEdgeStyle;html=1;"
+          edge="1" source="12" target="24" parent="1">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <!-- K4 → attn_out buffer -->
+        <mxCell id="49"
+          value="attn_out_fp32  [8×64]  HBM[7]"
+          style="edgeStyle=orthogonalEdgeStyle;html=1;fontSize=10;fontStyle=1;"
+          edge="1" source="24" target="25" parent="1">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <!-- attn_out → Host (DMA back) -->
+        <mxCell id="50"
+          value="PCIe DMA"
+          style="edgeStyle=orthogonalEdgeStyle;html=1;fontSize=9;exitX=0.5;exitY=0;exitDx=0;exitDy=0;entryX=1;entryY=0.5;entryDx=0;entryDy=0;"
+          edge="1" source="25" target="2" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="1040" y="110" />
+              <mxPoint x="990" y="110" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

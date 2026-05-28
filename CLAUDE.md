@@ -622,3 +622,94 @@ the real U55C for `S = 8, 64, 128, 256, 512`.
 **Future (post-hardware confirmation):**
 1. Merge pre-softmax stages into one dataflow kernel
 2. Connect to full TinyLlama attention subgraph
+
+---
+
+## Summer Plan — Rijul and Samarth (2026)
+
+Two-person team continuing the project over summer break. Om and Satyarth are no longer involved.
+
+### Phase 1 — Understand the existing codebase thoroughly
+
+Goal: be able to read every file in this repo and explain what it does and why,
+before touching anything new.
+
+**Python reference layer (`model/`):**
+- Read `attention_score_ref.py` top to bottom:
+  - Constants, dataclasses, tile math, causal mask, scale, softmax variants
+  - `compute_v_weighted_sum_partial`, `compute_v_weighted_sum`, `compute_full_attention`
+  - `brute_force_*` variants — understand why they exist (correctness cross-check)
+  - `check_full_tiling` CLI section
+- Run `python model/attention_score_ref.py --check-full-tiling` and read the output
+- Read `export_attention_score_vectors.py` — how synthetic tiles are produced
+- Read `export_real_vectors.py` — how TinyLlama Q/K/V are extracted and quantized
+- Read `benchmark_cpu.py` and `benchmark_gpu.py` — understand what they measure and what they skip
+- Read `extract_tinyllama_qkv.py` — forward hook pattern, INT8 symmetric quantization
+
+**HLS kernels (`hls/`):**
+- For each kernel read the `.hpp` first (types and function signatures), then the `.cpp`:
+  - `attention_score/` — INT8 GEMM, 16-way UNROLL, 64-bit packed I/O interfaces
+  - `mask_and_scale/` — merged causal mask + FP32 scale, why merged saves a round trip
+  - `softmax/` — tile-fixed 64-col row softmax, why this is legacy
+  - `softmax_full_row/` — variable-column full-row softmax up to S=512, URAM usage
+  - `v_weighted_sum/` — partial accumulation pattern, 320 DSP reason, AXI bundle split
+  - `common/fixed_types.hpp` — shared type aliases used across all kernels
+- For each kernel run its local g++ testbench and confirm PASS before moving on:
+  ```bash
+  g++ -std=c++17 hls/<kernel>/<kernel>_core_hls.cpp hls/<kernel>/tb_<kernel>.cpp \
+      -Ihls/common -o sim/tb_<kernel>
+  ./sim/tb_<kernel>
+  ```
+
+**XRT host app (`host/`):**
+- Read `attention_score_chain_xrt.cpp` section by section:
+  - BO allocation and HBM bank assignment (why 8 banks, what each holds)
+  - Pass 1 tiling loop — double-buffered score + mask/scale
+  - Pass 2 full-row softmax dispatch
+  - Pass 3 V weighted sum with partial accumulation
+  - Timing instrumentation (`kernel_launch_wait_sum`, `host_dma_sync_gap`, `total_chain`)
+  - `--seq-len` vs `--vectors` mode branch
+- Read `vpp_link.cfg` — understand sp= assignments and why each buffer is on its own HBM bank
+- Read `build_xclbin.sh` and `build_host.sh` — understand the two-step Vitis flow
+- Read `LINUX_BRINGUP.md` — know what needs to be on the Linux machine before any FPGA run
+
+**Simulation vectors (`sim/`):**
+- Read one complete vector directory (`sim/real_tinyllama_s16/`) end to end:
+  - What each `.txt` file contains and which kernel stage it corresponds to
+  - `attn_out.txt` vs `attn_ref_float.txt` — quantized pipeline vs full-float reference
+
+**Post-route reports (`docs/`):**
+- Read `PostRouteKernelUtilization.rpt` — per-kernel LUT/REG/DSP/BRAM numbers
+- Read `PostRouteTimingSummary.rpt` — what WNS 0.003 ns means and why it matters
+- Read `track_d_results.md` — understand the CPU/FPGA gap and the DMA vs compute split
+
+### Phase 2 — Implement all 32 attention heads on the FPGA
+
+Starting point: the current design runs one head. TinyLlama has 32 Q-heads and 4 KV-heads
+(grouped-query attention, GQA). Head dimension is 64.
+
+**GQA head mapping rule:**
+Each Q-head index `q_head` maps to KV-head index `q_head // 8` (32 Q-heads / 4 KV-heads = 8).
+So Q-heads 0–7 share KV-head 0, Q-heads 8–15 share KV-head 1, etc.
+
+**Implementation approach (loop over heads, not 32 kernel copies):**
+- The U55C cannot fit 32 independent copies of the full five-kernel chain
+  (current single-head uses ~15% LUT, ~4.5% DSP — 32 copies would be ~480% LUT)
+- The correct approach is a host-side loop: run the five-kernel chain 32 times,
+  once per Q-head, reusing the same hardware
+- For each Q-head: load the correct Q slice, look up the correct KV-head index,
+  load K and V slices, run the tiled chain, store the result
+
+**Concrete steps for Phase 2:**
+1. Extend `model/extract_tinyllama_qkv.py` to export all 32 Q-head and 4 KV-head slices
+2. Extend `model/export_real_vectors.py` to write one vector directory per head
+3. Add a `--head <n>` argument to the host app (or a wrapper script) that selects
+   which Q-head and KV-head slice to load
+4. Add a 32-head outer loop in the host app or a shell script that iterates heads
+   0–31, runs the five-kernel chain for each, and writes 32 attn_out slices
+5. Concatenate the 32 attn_out slices into the full `(S, 32*64) = (S, 2048)` output
+6. Verify the concatenated output against PyTorch SDPA for the same layer/token
+
+**Key constraint:** V stays float32 throughout (no INT8 quantization for V).
+**Key constraint:** Q/K must be per-head slices, shape `(S, 64)` after head extraction.
+**Key constraint:** KV cache is not in scope; process one forward pass at a time.
